@@ -1,4 +1,5 @@
 from typing import Optional
+from urllib.parse import urlparse
 from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorDatabase
 from pymongo import ASCENDING, DESCENDING
 
@@ -12,9 +13,18 @@ async def connect_to_mongo() -> AsyncIOMotorDatabase:
     """Initialize global Motor client and ensure MongoDB indexes."""
     global _client, _db
     settings = get_settings()
-    _client = AsyncIOMotorClient(settings.mongodb_uri, serverSelectionTimeoutMS=5000)
-    _db = _client[settings.mongodb_db]
-    await _client.admin.command("ping")
+    clean_uri = settings.mongodb_uri.strip().strip('"').strip("'")
+    parsed = urlparse(clean_uri)
+    try:
+        _client = AsyncIOMotorClient(clean_uri, serverSelectionTimeoutMS=8000)
+        _db = _client[settings.mongodb_db]
+        await _client.admin.command("ping")
+    except Exception as exc:
+        print(
+            f"[EvalEarth DB] Connection failed for host={parsed.hostname!r}, "
+            f"user={parsed.username!r}, db={settings.mongodb_db!r}: {exc}"
+        )
+        raise
     await ensure_indexes(_db)
     return _db
 
