@@ -37,7 +37,7 @@
 - **Frontend:** Next.js 14 (App Router, TypeScript), Tailwind CSS, Lucide Icons, `@monaco-editor/react`, Recharts
 - **Backend:** Python 3.10+/3.11+, FastAPI, WebSockets, Pydantic v2, Uvicorn
 - **Database:** MongoDB (`motor` async driver; works with MongoDB Compass `mongodb://localhost:27017/evalearth` or MongoDB Atlas via `MONGODB_URI`)
-- **AI / LLM:** Local **Ollama** (`http://localhost:11434`, e.g. `qwen2.5-coder:7b`) with an automatic deterministic **Heuristic Fallback Engine** when Ollama is offline.
+- **AI / LLM:** Google **Gemini API** (`GEMINI_API_KEY`, default `gemini-3.1-flash-lite`) or local **Ollama** (`http://localhost:11434`, e.g. `qwen2.5-coder:7b`) with an automatic deterministic **Heuristic Fallback Engine** when offline.
 
 ---
 
@@ -154,6 +154,8 @@ npm run build
      - `MONGODB_URI`: your MongoDB Atlas URI
      - `MONGODB_DB`: `evalearth`
      - `JWT_SECRET`: a strong random secret
+     - `GEMINI_API_KEY`: your Google Gemini API key (powers AI Copilot, Surprise Question grading, and FaceCode summaries in production)
+     - `GEMINI_MODEL`: `gemini-3.1-flash-lite`
      - `CORS_ORIGINS`: your Vercel frontend URL (e.g. `https://evalearth.vercel.app`)
 
 3. **Frontend — Vercel (`frontend/`)**

@@ -11,6 +11,8 @@ class Settings(BaseSettings):
     jwt_secret: str = "evalearth-dev-secret-change-in-production-2026"
     jwt_algorithm: str = "HS256"
     jwt_expire_minutes: int = 1440
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-3.1-flash-lite"
     ollama_base_url: str = "http://localhost:11434"
     ollama_model: str = "qwen2.5-coder:7b"
     github_token: str = ""

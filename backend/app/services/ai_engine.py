@@ -1,8 +1,53 @@
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 import httpx
 
 from app.config import get_settings
+
+
+async def _call_gemini(system_prompt: str, user_prompt: str) -> Tuple[Optional[str], Optional[str]]:
+    """Call Google Gemini API using GEMINI_API_KEY when configured."""
+    settings = get_settings()
+    api_key = settings.gemini_api_key.strip()
+    if not api_key:
+        return None, None
+
+    candidate_models = [settings.gemini_model]
+    if "gemini-3-flash-preview" not in candidate_models:
+        candidate_models.append("gemini-3-flash-preview")
+
+    payload = {
+        "systemInstruction": {"parts": [{"text": system_prompt}]},
+        "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+        "generationConfig": {"temperature": 0.3, "maxOutputTokens": 512},
+    }
+
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=3.0)) as client:
+            for model in candidate_models:
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+                resp = await client.post(
+                    url,
+                    headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+                    json=payload,
+                )
+                if resp.status_code == 200:
+                    data = resp.json()
+                    parts = (
+                        data.get("candidates", [{}])[0]
+                        .get("content", {})
+                        .get("parts", [])
+                    )
+                    text = "".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
+                    if text:
+                        return text, f"gemini:{model}"
+                elif resp.status_code in (404, 429, 503):
+                    continue
+                else:
+                    break
+    except Exception:
+        return None, None
+    return None, None
 
 
 async def _call_ollama(system_prompt: str, user_prompt: str) -> Optional[str]:
@@ -31,6 +76,19 @@ async def _call_ollama(system_prompt: str, user_prompt: str) -> Optional[str]:
     return None
 
 
+async def _call_llm(system_prompt: str, user_prompt: str) -> Tuple[Optional[str], str]:
+    """Try Gemini API first, then local Ollama, returning (text, provider)."""
+    gem_text, gem_provider = await _call_gemini(system_prompt, user_prompt)
+    if gem_text and gem_provider:
+        return gem_text, gem_provider
+
+    ollama_text = await _call_ollama(system_prompt, user_prompt)
+    if ollama_text:
+        return ollama_text, f"ollama:{get_settings().ollama_model}"
+
+    return None, "heuristic_fallback"
+
+
 async def copilot_chat(
     question: Dict[str, Any],
     current_code: str,
@@ -38,7 +96,7 @@ async def copilot_chat(
     prompt: str,
     history: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
-    """Provide AI-Native Sandbox Copilot guidance via Ollama or deterministic fallback."""
+    """Provide AI-Native Sandbox Copilot guidance via Gemini, Ollama, or heuristic fallback."""
     title = question.get("title", "Coding Task")
     q_type = question.get("type", "coding")
     sys_msg = (
@@ -51,12 +109,12 @@ async def copilot_chat(
         f"Candidate Question: {prompt}"
     )
 
-    ollama_reply = await _call_ollama(sys_msg, user_msg)
-    if ollama_reply:
-        diff_est = max(1, min(8, len(ollama_reply.splitlines()) // 2))
+    llm_reply, provider = await _call_llm(sys_msg, user_msg)
+    if llm_reply:
+        diff_est = max(1, min(8, len(llm_reply.splitlines()) // 2))
         return {
-            "reply": ollama_reply,
-            "provider": f"ollama:{get_settings().ollama_model}",
+            "reply": llm_reply,
+            "provider": provider,
             "suggested_diff_lines": diff_est,
             "verification_tip": "Run Compile & Test after applying any suggestion to verify edge cases.",
         }
@@ -135,7 +193,6 @@ async def generate_surprise_question(
     questions_by_id: Dict[str, Dict[str, Any]],
 ) -> str:
     """Generate a targeted end-of-test complexity/edge-case verification prompt."""
-    # Prefer the first coding or SQL answer with actual content
     target_ans = None
     target_q = None
     for ans in answers:
@@ -153,13 +210,13 @@ async def generate_surprise_question(
     code = target_ans["code_or_text"][:1400]
     q_title = target_q.get("title", "your submitted solution")
 
-    ollama_prompt = await _call_ollama(
+    llm_prompt, _ = await _call_llm(
         "Generate ONE concise follow-up question (1-2 sentences) asking the candidate to explain a specific line, "
         "boundary condition, or time/space complexity tradeoff in their submitted code.",
         f"Problem: {q_title}\nSubmitted Code:\n{code}",
     )
-    if ollama_prompt:
-        return ollama_prompt
+    if llm_prompt:
+        return llm_prompt
 
     # Heuristic tailored prompt extracting actual function/identifiers from submitted code
     fn_match = re.findall(r"def\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*\(", code)
@@ -198,22 +255,21 @@ async def evaluate_surprise_answer(
             "provider": "heuristic_fallback",
         }
 
-    ollama_eval = await _call_ollama(
+    llm_eval, provider = await _call_llm(
         "Score the candidate's explanation 0-100 on authenticity and technical correctness. "
-        "Reply in format: SCORE:<int> | VERDICT:<Authentic Understanding|Partial|Suspicious> | NOTES:<one sentence>.",
+        "Reply strictly in format: SCORE:<int> | VERDICT:<Authentic Understanding|Partial|Suspicious> | NOTES:<one sentence>.",
         f"Question: {prompt}\nCode snippet: {submitted_code[:800]}\nCandidate Answer: {cleaned}",
     )
-    if ollama_eval:
-        m_score = re.search(r"SCORE:\s*(\d+)", ollama_eval)
-        m_verdict = re.search(r"VERDICT:\s*([^|\n]+)", ollama_eval)
-        m_notes = re.search(r"NOTES:\s*(.+)", ollama_eval)
+    if llm_eval:
+        m_score = re.search(r"SCORE:\s*(\d+)", llm_eval)
+        m_verdict = re.search(r"VERDICT:\s*([^|\n]+)", llm_eval)
+        m_notes = re.search(r"NOTES:\s*(.+)", llm_eval)
         if m_score:
             sc = max(0, min(100, int(m_score.group(1))))
             verdict = m_verdict.group(1).strip() if m_verdict else ("Authentic Understanding" if sc >= 75 else "Partial")
-            notes = m_notes.group(1).strip() if m_notes else ollama_eval[:180]
-            return {"score": sc, "verdict": verdict, "notes": notes, "provider": f"ollama:{get_settings().ollama_model}"}
+            notes = m_notes.group(1).strip() if m_notes else llm_eval[:180]
+            return {"score": sc, "verdict": verdict, "notes": notes, "provider": provider}
 
-    # Heuristic concept scoring
     technical_signals = [
         "o(", "complexity", "amortized", "space", "memory", "edge", "zero", "empty",
         "boundary", "deque", "hash", "window", "median", "heap", "leakage", "train",
@@ -295,13 +351,13 @@ async def compile_facecode_summary(
     else:
         recommendation = "No Hire"
 
-    ollama_summary = await _call_ollama(
+    llm_summary, provider = await _call_llm(
         "Write a crisp 3-sentence engineering hiring summary combining rubric averages, OA score, and code signal.",
         f"Candidate: {candidate_name}, Rubric Avg: {overall_rubric}/5 (CQ={avg_cq}, Comm={avg_comm}, Decomp={avg_pd}, Debug={avg_dbg}), "
         f"OA Score: {oa_total}, Composite Proof: {composite_proof}, Code Lines: {code_lines}, Panel Notes: {notes}",
     )
 
-    executive_summary = ollama_summary or (
+    executive_summary = llm_summary or (
         f"{candidate_name} achieved a {overall_rubric}/5.0 FaceCode panel average across {len(ratings) or 1} evaluator(s) "
         f"(Code Quality {avg_cq:.1f}, Communication {avg_comm:.1f}, Decomposition {avg_pd:.1f}, Debugging {avg_dbg:.1f}) "
         f"paired with an OA score of {oa_total:.1f}% and Composite Proof Score of {composite_proof:.1f}. "
@@ -321,5 +377,5 @@ async def compile_facecode_summary(
         "composite_proof_score": composite_proof,
         "executive_summary": executive_summary,
         "panel_notes": notes,
-        "provider": f"ollama:{get_settings().ollama_model}" if ollama_summary else "heuristic_fallback",
+        "provider": provider if llm_summary else "heuristic_fallback",
     }
