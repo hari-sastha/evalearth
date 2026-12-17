@@ -1,0 +1,16 @@
+# Python / Backend
+backend/.venv/
+**/__pycache__/
+*.pyc
+backend/.env
+
+# Node / Frontend
+frontend/node_modules/
+frontend/.next/
+frontend/.env.local
+
+# Local Mongo data & logs
+.mongo-data/
+*.log
+.DS_Store
+Thumbs.db

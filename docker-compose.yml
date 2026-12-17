@@ -1,0 +1,23 @@
+services:
+  mongo:
+    image: mongo:8.0
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_data:/data/db
+
+  backend:
+    build:
+      context: ./backend
+    ports:
+      - "8000:8000"
+    environment:
+      MONGODB_URI: mongodb://mongo:27017/evalearth
+      MONGODB_DB: evalearth
+      JWT_SECRET: evalearth-docker-secret-change-me
+      CORS_ORIGINS: http://localhost:3000,http://127.0.0.1:3000
+    depends_on:
+      - mongo
+
+volumes:
+  mongo_data:
